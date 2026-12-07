@@ -1,0 +1,18 @@
+services:
+  braiins-fleet:
+    build: .
+    container_name: braiins-fleet-control
+    restart: unless-stopped
+    # host networking allows direct LAN access to ASIC miners on ports 80, 4028, and 50051
+    # On macOS/Windows Docker Desktop, remove network_mode: host and uncomment ports: ["3000:3000"]
+    network_mode: host
+    # ports:
+    #   - "3000:3000"
+    environment:
+      - PORT=3000
+      - DB_PATH=/app/data/miner-control.db
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - SESSION_SECRET=${SESSION_SECRET:-}
+    volumes:
+      - ./data:/app/data

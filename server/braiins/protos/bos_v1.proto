@@ -1,0 +1,129 @@
+syntax = "proto3";
+
+package braiins.bos.v1;
+
+service AuthenticationService {
+  rpc Login (LoginRequest) returns (LoginResponse);
+}
+
+message LoginRequest {
+  string username = 1;
+  string password = 2;
+}
+
+message LoginResponse {
+  string token = 1;
+}
+
+service MinerService {
+  rpc GetMinerDetails (GetMinerDetailsRequest) returns (GetMinerDetailsResponse);
+  rpc GetMinerStats (GetMinerStatsRequest) returns (GetMinerStatsResponse);
+}
+
+message GetMinerDetailsRequest {}
+
+message GetMinerDetailsResponse {
+  string uid = 1;
+  string name = 2;
+  string model = 3;
+  string bos_version = 4;
+  string status = 5;
+}
+
+message GetMinerStatsRequest {}
+
+message RealHashrate {
+  double gigahash_per_second = 1;
+}
+
+message MinerStats {
+  RealHashrate hashrate_1m = 1;
+  RealHashrate hashrate_5m = 2;
+  uint32 approx_power_consumption_watt = 3;
+  double highest_chip_temp_celsius = 4;
+  double highest_board_temp_celsius = 5;
+  uint32 fan_speed_percent = 6;
+  uint64 accepted_shares = 7;
+  uint64 rejected_shares = 8;
+}
+
+message GetMinerStatsResponse {
+  MinerStats miner_stats = 1;
+  string state = 2;
+}
+
+service ActionsService {
+  rpc Start (StartRequest) returns (StartResponse);
+  rpc Pause (PauseRequest) returns (PauseResponse);
+  rpc Restart (RestartRequest) returns (RestartResponse);
+  rpc Reboot (RebootRequest) returns (RebootResponse);
+}
+
+message StartRequest {}
+message StartResponse {
+  bool already_running = 1;
+}
+
+message PauseRequest {}
+message PauseResponse {
+  bool already_paused = 1;
+}
+
+message RestartRequest {}
+message RestartResponse {}
+
+message RebootRequest {}
+message RebootResponse {}
+
+service PerformanceService {
+  rpc SetPowerTarget (SetPowerTargetRequest) returns (SetPowerTargetResponse);
+}
+
+message PowerTarget {
+  uint64 watt = 1;
+}
+
+message SetPowerTargetRequest {
+  PowerTarget power_target = 1;
+  bool save_action = 2;
+}
+
+message SetPowerTargetResponse {
+  PowerTarget power_target = 1;
+}
+
+service PoolService {
+  rpc GetPoolGroups (GetPoolGroupsRequest) returns (GetPoolGroupsResponse);
+  rpc UpdatePoolGroup (UpdatePoolGroupRequest) returns (UpdatePoolGroupResponse);
+}
+
+message PoolConfig {
+  string uid = 1;
+  string url = 2;
+  string user = 3;
+  string password = 4;
+  bool enabled = 5;
+}
+
+message PoolGroup {
+  string uid = 1;
+  string name = 2;
+  repeated PoolConfig pools = 3;
+}
+
+message GetPoolGroupsRequest {}
+
+message GetPoolGroupsResponse {
+  repeated PoolGroup pool_groups = 1;
+}
+
+message UpdatePoolGroupRequest {
+  string uid = 1;
+  string name = 2;
+  repeated PoolConfig pools = 3;
+  bool save_action = 4;
+}
+
+message UpdatePoolGroupResponse {
+  PoolGroup pool_group = 1;
+}

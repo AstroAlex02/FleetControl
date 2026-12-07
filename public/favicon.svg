@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .bg { fill: #f59e0b; }
+    .bg-inner { fill: #0f172a; }
+    .accent { stroke: #f59e0b; }
+    .core { fill: #f59e0b; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #38bdf8; }
+      .bg-inner { fill: #0f172a; }
+      .accent { stroke: #38bdf8; }
+      .core { fill: #38bdf8; }
+    }
+  </style>
+  <rect width="64" height="64" rx="14" class="bg" />
+  <rect x="4" y="4" width="56" height="56" rx="11" class="bg-inner" />
+  <!-- ASIC / CPU pins -->
+  <g class="accent" stroke-width="3.2" stroke-linecap="round">
+    <line x1="22" y1="11" x2="22" y2="17" />
+    <line x1="32" y1="11" x2="32" y2="17" />
+    <line x1="42" y1="11" x2="42" y2="17" />
+    <line x1="22" y1="47" x2="22" y2="53" />
+    <line x1="32" y1="47" x2="32" y2="53" />
+    <line x1="42" y1="47" x2="42" y2="53" />
+    <line x1="11" y1="22" x2="17" y2="22" />
+    <line x1="11" y1="32" x2="17" y2="32" />
+    <line x1="11" y1="42" x2="17" y2="42" />
+    <line x1="47" y1="22" x2="53" y2="22" />
+    <line x1="47" y1="32" x2="53" y2="32" />
+    <line x1="47" y1="42" x2="53" y2="42" />
+  </g>
+  <!-- Processor body -->
+  <rect x="17" y="17" width="30" height="30" rx="6" class="accent" stroke-width="3.2" />
+  <!-- Lightning / Hash Bolt inside chip -->
+  <path d="M34 22L25.5 33.5H32L30 42L38.5 30.5H32L34 22Z" class="core" />
+</svg>

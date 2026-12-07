@@ -1,0 +1,6 @@
+{
+  "name": "BraiinsFleet Control",
+  "description": "Self-hosted Bitcoin ASIC fleet management and time-limited user control portal for Braiins OS v22, v23, and v25.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
