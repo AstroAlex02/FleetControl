@@ -8,6 +8,7 @@ import type {
   MinerConnectionMode,
   TelemetryPoint,
 } from '../shared/types';
+import { buildLogExportFilename } from '../shared/logExport';
 
 // Keep auth token strictly in JS memory (never localStorage/sessionStorage)
 let authToken: string | null = null;
@@ -216,6 +217,39 @@ export const api = {
     if (params?.action) search.set('action', params.action);
     const qs = search.toString();
     return apiFetch(`/api/admin/logs${qs ? `?${qs}` : ''}`);
+  },
+
+  async downloadAuditLogs(params?: {
+    userId?: number | null;
+    action?: string | null;
+    actionLabel?: string | null;
+    username?: string | null;
+  }): Promise<{ blob: Blob; filename: string }> {
+    const search = new URLSearchParams();
+    if (params?.userId) search.set('userId', String(params.userId));
+    if (params?.action) search.set('action', params.action);
+    if (params?.actionLabel) search.set('actionLabel', params.actionLabel);
+    const qs = search.toString();
+
+    const headers: Record<string, string> = {};
+    if (authToken) {
+      headers['Authorization'] = `Bearer ${authToken}`;
+    }
+    const res = await fetch(`/api/admin/logs/download${qs ? `?${qs}` : ''}`, { headers });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error || `Log-Download fehlgeschlagen (HTTP ${res.status})`);
+    }
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="([^"]+)"/);
+    const filename =
+      match?.[1] ||
+      buildLogExportFilename({
+        username: params?.username ?? null,
+        action: params?.action ?? null,
+      });
+    const blob = await res.blob();
+    return { blob, filename };
   },
 
   // User endpoints

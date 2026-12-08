@@ -18,6 +18,7 @@ import {
   validatePayoutAddress,
   validatePoolUrl,
 } from '../src/shared/miningMath';
+import { buildLogExportFilename, formatAuditLogsForDownload } from '../src/shared/logExport';
 import type {
   AssignmentStatus,
   AuthUser,
@@ -782,9 +783,11 @@ export function createApiRouter(): express.Router {
     res.json({ ok: true });
   });
 
-  // Users CRUD
+  // Users CRUD (lists all system accounts including Admin for filtering & inspection)
   router.get('/admin/users', requireAuth, requireAdmin, (_req: AuthedRequest, res: Response) => {
-    const rows = db.prepare("SELECT * FROM users WHERE role = 'user' ORDER BY id DESC").all() as any[];
+    const rows = db
+      .prepare("SELECT * FROM users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id DESC")
+      .all() as any[];
     res.json({ users: rows.map(mapUserRow) });
   });
 
@@ -1084,7 +1087,7 @@ export function createApiRouter(): express.Router {
       sql += ' AND action = ?';
       params.push(actionParam);
     }
-    sql += ' ORDER BY id DESC LIMIT 250';
+    sql += ' ORDER BY id DESC LIMIT 500';
 
     const rows = db.prepare(sql).all(...params) as any[];
     res.json({
@@ -1100,6 +1103,67 @@ export function createApiRouter(): express.Router {
         createdAt: String(r.created_at),
       })),
     });
+  });
+
+  router.get('/admin/logs/download', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
+    const userIdParam = req.query.userId ? Number(req.query.userId) : null;
+    const actionParam = req.query.action ? String(req.query.action).trim() : null;
+    const actionLabelParam = req.query.actionLabel ? String(req.query.actionLabel).trim() : '';
+
+    let sql = 'SELECT * FROM audit_logs WHERE 1=1';
+    const params: any[] = [];
+    let selectedUsername: string | null = null;
+    let userFilterLabel = 'Alle Benutzer';
+
+    if (userIdParam && Number.isInteger(userIdParam)) {
+      sql += ' AND user_id = ?';
+      params.push(userIdParam);
+      const targetUser = db
+        .prepare('SELECT id, username, display_name, role FROM users WHERE id = ?')
+        .get(userIdParam) as any;
+      if (targetUser) {
+        selectedUsername = String(targetUser.username);
+        userFilterLabel = `${targetUser.display_name} (${targetUser.username})${
+          targetUser.role === 'admin' ? ' · Admin' : ''
+        }`;
+      } else {
+        selectedUsername = `user-${userIdParam}`;
+        userFilterLabel = `Benutzer #${userIdParam}`;
+      }
+    }
+
+    if (actionParam) {
+      sql += ' AND action = ?';
+      params.push(actionParam);
+    }
+    sql += ' ORDER BY id DESC LIMIT 5000';
+
+    const rows = db.prepare(sql).all(...params) as any[];
+    const logs = rows.map((r) => ({
+      id: Number(r.id),
+      userId: r.user_id ? Number(r.user_id) : null,
+      username: String(r.username),
+      minerId: r.miner_id ? Number(r.miner_id) : null,
+      minerName: r.miner_name ? String(r.miner_name) : null,
+      action: String(r.action),
+      details: String(r.details),
+      ipAddress: r.ip_address ? String(r.ip_address) : null,
+      createdAt: String(r.created_at),
+    }));
+
+    const filename = buildLogExportFilename({
+      username: selectedUsername,
+      action: actionParam || null,
+    });
+    const content = formatAuditLogsForDownload({
+      logs,
+      userFilterLabel,
+      actionFilterLabel: actionLabelParam || actionParam || 'Alle Aktionen',
+    });
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(content);
   });
 
   // ==========================================================================
@@ -1397,23 +1461,26 @@ export function createApiRouter(): express.Router {
   router.post('/user/assignments/:id/reboot', requireAuth, async (req: AuthedRequest, res: Response) => {
     const loaded = loadOwnedControllableAssignment(req, res);
     if (!loaded) return;
-    const { miner } = loaded;
+    const { assignment, miner } = loaded;
     const device = toDeviceRecord(miner);
+    const resumeToState = assignment.status === 'active' ? 'hashing' : 'paused';
 
-    const rebootRes = await BraiinsAdapter.rebootMiner(device);
+    const rebootRes = await BraiinsAdapter.rebootMiner(device, { resumeToState });
     if (!rebootRes.ok) {
       res.status(502).json({ error: rebootRes.message });
       return;
     }
 
-    db.prepare("UPDATE miners SET state = 'tuning' WHERE id = ?").run(miner.id);
+    db.prepare(
+      "UPDATE miners SET state = 'tuning', current_hashrate_ths = 0, current_power_w = 0 WHERE id = ?"
+    ).run(miner.id);
     writeAuditLog({
       userId: req.auth!.userId,
       username: req.auth!.username,
       minerId: Number(miner.id),
       minerName: String(miner.name),
       action: 'MINER_REBOOTED',
-      details: 'BOSminer-Neustart durch Benutzer ausgelöst.',
+      details: 'Hardware-/BOSminer-Neustart durch Benutzer ausgelöst.',
       ipAddress: getClientIp(req),
     });
 

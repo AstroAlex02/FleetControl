@@ -453,8 +453,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onLog
                           {selected.miner.state === 'hashing'
                             ? 'Mining aktiv'
                             : selected.miner.state === 'tuning'
-                              ? 'Autotuning läuft'
-                              : 'Pausiert / Bereit'}
+                              ? 'Neustart / Tuning läuft'
+                              : selected.miner.state === 'offline'
+                                ? 'Offline'
+                                : 'Pausiert / Bereit'}
                         </span>
                       </div>
                       <h2 className="mt-1 text-lg font-bold text-slate-900 dark:text-slate-100">
@@ -484,17 +486,30 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onLog
                         {selected.miner.state !== 'hashing' || selected.status === 'pending' ? (
                           <button
                             type="button"
-                            disabled={busyAction || webappControlPaused || !selected.configConfirmed}
+                            disabled={
+                              busyAction ||
+                              webappControlPaused ||
+                              !selected.configConfirmed ||
+                              selected.miner.state === 'tuning'
+                            }
                             title={
                               !selected.configConfirmed
                                 ? 'Bitte zuerst Pool-Einstellungen und Auszahlungsadresse übernehmen.'
-                                : undefined
+                                : selected.miner.state === 'tuning'
+                                  ? 'Miner startet gerade neu und nimmt anschließend den Betrieb wieder auf.'
+                                  : undefined
                             }
                             onClick={() => void handleStart()}
                             className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 dark:bg-sky-400 dark:hover:bg-sky-300 dark:text-slate-950 px-4 py-2.5 text-sm font-semibold disabled:opacity-50 transition-colors whitespace-nowrap"
                           >
                             <Play className="h-4 w-4" aria-hidden="true" />
-                            <span>{selected.status === 'pending' ? 'Miner starten' : 'Fortsetzen'}</span>
+                            <span>
+                              {selected.miner.state === 'tuning'
+                                ? 'Startet neu…'
+                                : selected.status === 'pending'
+                                  ? 'Miner starten'
+                                  : 'Fortsetzen'}
+                            </span>
                           </button>
                         ) : (
                           <button
@@ -509,16 +524,29 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onLog
                         )}
                         <button
                           type="button"
-                          disabled={busyAction || webappControlPaused || !selected.configConfirmed}
+                          disabled={
+                            busyAction ||
+                            webappControlPaused ||
+                            !selected.configConfirmed ||
+                            selected.miner.state === 'tuning'
+                          }
                           onClick={() => void handleReboot()}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
                         >
-                          <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                          <span>Neustart</span>
+                          <RotateCcw
+                            className={`h-4 w-4 ${selected.miner.state === 'tuning' ? 'animate-spin' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span>{selected.miner.state === 'tuning' ? 'Neustart läuft…' : 'Neustart'}</span>
                         </button>
                       </div>
                     </div>
                   </div>
+                  {selected.miner.state === 'tuning' && (
+                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs font-medium text-amber-700 dark:text-sky-400">
+                      Der Miner führt aktuell einen Neustart bzw. ein Hochfahren durch und nimmt den Mining-Betrieb danach automatisch wieder auf.
+                    </div>
+                  )}
                   {!selected.configConfirmed && (
                     <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs font-medium text-amber-700 dark:text-sky-400">
                       Vor dem Start erforderlich: Bitte übernehmen Sie unten Ihre Pool-Einstellungen und eigene Auszahlungsadresse (oder nutzen Sie direkt „Übernehmen & Starten“).

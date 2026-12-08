@@ -115,7 +115,7 @@ export async function runSchedulerTick(): Promise<void> {
         continue;
       }
 
-      const snap = await BraiinsAdapter.fetchStats(miner);
+      const snap = await BraiinsAdapter.fetchStats(miner, { hasActiveLease: Boolean(activeLease) });
       const nowIso = new Date(nowMs).toISOString();
 
       // Safety guard: When Web App control is active (Master Switch OFF), if a miner is supposed

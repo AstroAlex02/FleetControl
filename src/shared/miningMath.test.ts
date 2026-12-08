@@ -6,8 +6,10 @@ import {
   computeEnergyKwh,
   computeRemainingSeconds,
   computeRollingAverage,
+  computeSimulatedRebootPhase,
   computeSimulatedTelemetry,
   estimateMinedSats,
+  SIMULATOR_REBOOT_DURATION_MS,
   filterSamplesForAssignment,
   formatDurationHMS,
   getBraiinsProtocolInfo,
@@ -18,6 +20,7 @@ import {
   validatePayoutAddress,
   validatePoolUrl,
 } from './miningMath';
+import { buildLogExportFilename, formatAuditLogsForDownload } from './logExport';
 
 test('getBraiinsProtocolInfo maps v22, v23, and v25 to accurate API interfaces', () => {
   const v22 = getBraiinsProtocolInfo('v22');
@@ -167,5 +170,80 @@ test('filterSamplesForAssignment strictly excludes pre-assignment and post-assig
   );
   assert.deepEqual(filterSamplesForAssignment(mixed, null), []);
 });
+
+test('log export filename and formatter preserve user and action filter context', () => {
+  const filename = buildLogExportFilename({
+    username: 'admin',
+    action: null,
+    now: new Date('2026-12-08T10:00:00.000Z'),
+  });
+  assert.equal(filename, 'fleet-control-log-admin-alle-aktionen-2026-12-08.log');
+
+  const text = formatAuditLogsForDownload({
+    logs: [
+      {
+        id: 1,
+        userId: 1,
+        username: 'admin',
+        minerId: 2,
+        minerName: 'Rack A-01',
+        action: 'ADMIN_MINER_STARTED',
+        details: 'Miner gestartet.',
+        ipAddress: '192.168.10.5',
+        createdAt: '2026-12-08T10:05:00.000Z',
+      },
+    ],
+    userFilterLabel: 'Administrator (admin)',
+    actionFilterLabel: 'Alle Aktionen',
+    exportedAt: new Date('2026-12-08T10:10:00.000Z'),
+  });
+
+  assert.match(text, /# Filter Benutzer: Administrator \(admin\)/);
+  assert.match(text, /# Filter Aktion: Alle Aktionen/);
+  assert.match(text, /# Anzahl Einträge: 1/);
+  assert.match(text, /2026-12-08T10:05:00\.000Z \| admin \| ADMIN_MINER_STARTED \| Miner: Rack A-01 \| IP: 192\.168\.10\.5 \| Miner gestartet\./);
+});
+
+test('simulated reboot progresses from boot downtime (0 TH/s) to ramp-up and completes back to target state', () => {
+  const boot = computeSimulatedRebootPhase({ elapsedMs: 1000, resumeToState: 'hashing' });
+  assert.equal(boot.completed, false);
+  assert.equal(boot.state, 'tuning');
+  assert.equal(boot.tuningScale, 0);
+
+  const bootTelemetry = computeSimulatedTelemetry({
+    state: boot.state,
+    nominalHashrateThs: 200,
+    maxPowerW: 3500,
+    powerTargetW: 3500,
+    prevTempChipC: 68,
+    prevTempBoardC: 57,
+    tickIndex: 1,
+    tuningScale: boot.tuningScale,
+  });
+  assert.equal(bootTelemetry.hashrateThs, 0);
+  assert.equal(bootTelemetry.powerW, 45);
+  assert.equal(bootTelemetry.fanSpeedPct, 75);
+
+  const ramp = computeSimulatedRebootPhase({ elapsedMs: 5500, resumeToState: 'hashing' });
+  assert.equal(ramp.completed, false);
+  assert.equal(ramp.state, 'tuning');
+  assert.ok(ramp.tuningScale > 0.45 && ramp.tuningScale < 0.85);
+
+  const doneActive = computeSimulatedRebootPhase({
+    elapsedMs: SIMULATOR_REBOOT_DURATION_MS,
+    resumeToState: 'hashing',
+  });
+  assert.equal(doneActive.completed, true);
+  assert.equal(doneActive.state, 'hashing');
+  assert.equal(doneActive.tuningScale, 1);
+
+  const donePending = computeSimulatedRebootPhase({
+    elapsedMs: SIMULATOR_REBOOT_DURATION_MS + 100,
+    resumeToState: 'paused',
+  });
+  assert.equal(donePending.completed, true);
+  assert.equal(donePending.state, 'paused');
+});
+
 
 

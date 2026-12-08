@@ -3,7 +3,7 @@ import path from 'node:path';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import type { BraiinsVersion, MinerConnectionMode, MinerOperatingState } from '../../src/shared/types';
-import { computeSimulatedTelemetry } from '../../src/shared/miningMath';
+import { computeSimulatedRebootPhase, computeSimulatedTelemetry } from '../../src/shared/miningMath';
 import { decryptMinerPassword } from '../security';
 
 export interface MinerDeviceRecord {
@@ -73,6 +73,16 @@ function getBosProto(): any {
 // In-memory auth session token cache per miner IP:port
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
 const simulatorTicks = new Map<number, number>();
+const simulatorReboots = new Map<number, { startedAtMs: number; resumeToState: MinerOperatingState }>();
+const liveReboots = new Map<number, { startedAtMs: number; expiresAtMs: number; sawOffline: boolean }>();
+
+function clearCachedTokensForMiner(miner: MinerDeviceRecord): void {
+  const restPort = miner.apiPort || 80;
+  const grpcPort = miner.braiinsVersion === 'v23' ? miner.apiPort || 50051 : 50051;
+  tokenCache.delete(`rest:${miner.ipAddress}:${restPort}`);
+  tokenCache.delete(`grpc:${miner.ipAddress}:${grpcPort}`);
+  tokenCache.delete(`grpc:${miner.ipAddress}:${miner.apiPort}`);
+}
 
 // ============================================================================
 // 1. Braiins OS v22 Adapter: CGMiner / BOSminer TCP JSON API (Port 4028)
@@ -286,9 +296,13 @@ async function fetchGrpcStats(miner: MinerDeviceRecord, grpcPort: number): Promi
     const state: MinerOperatingState =
       rawState.includes('pause') || rawState.includes('stop')
         ? 'paused'
-        : hashrateThs > 0.1
-          ? 'hashing'
-          : 'paused';
+        : rawState.includes('tun') || rawState.includes('start') || rawState.includes('init') || rawState.includes('restart')
+          ? hashrateThs > 0.1
+            ? 'hashing'
+            : 'tuning'
+          : hashrateThs > 0.1
+            ? 'hashing'
+            : 'paused';
 
     return {
       ok: true,
@@ -403,7 +417,17 @@ async function fetchV25RestStats(miner: MinerDeviceRecord): Promise<LiveTelemetr
       }
     }
 
-    const state: MinerOperatingState = hashrateThs > 0.1 ? 'hashing' : 'paused';
+    const rawState = String(stats?.state ?? ms?.state ?? '').toLowerCase();
+    const state: MinerOperatingState =
+      rawState.includes('pause') || rawState.includes('stop')
+        ? 'paused'
+        : rawState.includes('tun') || rawState.includes('start') || rawState.includes('init') || rawState.includes('restart')
+          ? hashrateThs > 0.1
+            ? 'hashing'
+            : 'tuning'
+          : hashrateThs > 0.1
+            ? 'hashing'
+            : 'paused';
     return {
       ok: true,
       state,
@@ -439,25 +463,97 @@ async function fetchV25RestStats(miner: MinerDeviceRecord): Promise<LiveTelemetr
 }
 
 // ============================================================================
+// Hardware Reboot Helpers (v22 / v23 / v25)
+// ============================================================================
+async function tryGrpcReboot(miner: MinerDeviceRecord, grpcPort: number): Promise<void> {
+  const proto = getBosProto();
+  const client = new proto.ActionsService(`${miner.ipAddress}:${grpcPort}`, grpc.credentials.createInsecure());
+  try {
+    const md = await getGrpcSessionMetadata(miner, grpcPort);
+    await grpcUnary(client, 'Reboot', {}, md);
+  } finally {
+    client.close();
+  }
+}
+
+async function tryLuciReboot(miner: MinerDeviceRecord): Promise<void> {
+  const password = decryptMinerPassword(miner.minerPasswordEnc);
+  const authRes = await fetch(`http://${miner.ipAddress}/cgi-bin/luci/rpc/auth`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 1,
+      method: 'login',
+      params: [miner.minerUsername || 'root', password],
+    }),
+    signal: AbortSignal.timeout(3500),
+  });
+  if (!authRes.ok) {
+    throw new Error(`LuCI Auth HTTP ${authRes.status}`);
+  }
+  const authJson = (await authRes.json()) as { result?: string; error?: unknown };
+  const stok = authJson?.result;
+  if (!stok) {
+    throw new Error('LuCI Login fehlgeschlagen');
+  }
+  const rebootRes = await fetch(
+    `http://${miner.ipAddress}/cgi-bin/luci/rpc/sys?auth=${encodeURIComponent(stok)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 2, method: 'reboot', params: [] }),
+      signal: AbortSignal.timeout(3500),
+    }
+  );
+  if (!rebootRes.ok) {
+    throw new Error(`LuCI Reboot HTTP ${rebootRes.status}`);
+  }
+}
+
+// ============================================================================
 // Unified BraiinsAdapter Export
 // ============================================================================
 export const BraiinsAdapter = {
-  async fetchStats(miner: MinerDeviceRecord): Promise<LiveTelemetrySnapshot> {
+  async fetchStats(
+    miner: MinerDeviceRecord,
+    options?: { hasActiveLease?: boolean }
+  ): Promise<LiveTelemetrySnapshot> {
     if (miner.connectionMode === 'simulator') {
       const tick = (simulatorTicks.get(miner.id) ?? 0) + 1;
       simulatorTicks.set(miner.id, tick);
+
+      let effectiveState: MinerOperatingState = miner.state;
+      let tuningScale: number | undefined;
+      const reboot = simulatorReboots.get(miner.id);
+
+      if (reboot) {
+        const phase = computeSimulatedRebootPhase({
+          elapsedMs: Date.now() - reboot.startedAtMs,
+          resumeToState: reboot.resumeToState,
+        });
+        effectiveState = phase.state;
+        tuningScale = phase.completed ? undefined : phase.tuningScale;
+        if (phase.completed) {
+          simulatorReboots.delete(miner.id);
+        }
+      } else if (effectiveState === 'tuning') {
+        // Recover stale 'tuning' rows (e.g. after server restart)
+        effectiveState = options?.hasActiveLease ? 'hashing' : 'paused';
+      }
+
       const sim = computeSimulatedTelemetry({
-        state: miner.state,
+        state: effectiveState,
         nominalHashrateThs: miner.nominalHashrateThs,
         maxPowerW: miner.maxPowerW,
         powerTargetW: miner.powerTargetW,
         prevTempChipC: miner.tempChipC,
         prevTempBoardC: miner.tempBoardC,
         tickIndex: tick,
+        tuningScale,
       });
       return {
         ok: true,
-        state: miner.state,
+        state: effectiveState,
         hashrateThs: sim.hashrateThs,
         powerW: sim.powerW,
         tempChipC: sim.tempChipC,
@@ -470,12 +566,52 @@ export const BraiinsAdapter = {
       };
     }
 
-    if (miner.braiinsVersion === 'v22') return fetchV22Stats(miner);
-    if (miner.braiinsVersion === 'v23') return fetchGrpcStats(miner, miner.apiPort || 50051);
-    return fetchV25RestStats(miner);
+    let snap: LiveTelemetrySnapshot;
+    if (miner.braiinsVersion === 'v22') snap = await fetchV22Stats(miner);
+    else if (miner.braiinsVersion === 'v23') snap = await fetchGrpcStats(miner, miner.apiPort || 50051);
+    else snap = await fetchV25RestStats(miner);
+
+    const liveReboot = liveReboots.get(miner.id);
+    if (liveReboot) {
+      const nowMs = Date.now();
+      if (!snap.ok) {
+        if (nowMs < liveReboot.expiresAtMs) {
+          liveReboot.sawOffline = true;
+          return {
+            ...snap,
+            ok: true,
+            state: 'tuning',
+            hashrateThs: 0,
+            powerW: 0,
+            fanSpeedPct: 75,
+            error: 'Miner startet neu (System-Boot läuft)…',
+          };
+        }
+        liveReboots.delete(miner.id);
+        return snap;
+      }
+
+      const bootedBack =
+        (liveReboot.sawOffline && snap.state !== 'tuning') ||
+        (nowMs - liveReboot.startedAtMs >= 8000 && snap.hashrateThs > 0.1) ||
+        nowMs >= liveReboot.expiresAtMs;
+      if (bootedBack) {
+        liveReboots.delete(miner.id);
+      } else {
+        snap = {
+          ...snap,
+          state: 'tuning',
+          error: 'Miner startet neu (System-Boot läuft)…',
+        };
+      }
+    }
+
+    return snap;
   },
 
   async startMining(miner: MinerDeviceRecord): Promise<ActionResult> {
+    simulatorReboots.delete(miner.id);
+    liveReboots.delete(miner.id);
     if (miner.connectionMode === 'simulator') {
       return { ok: true, message: 'Simulator: Mining gestartet.' };
     }
@@ -510,6 +646,8 @@ export const BraiinsAdapter = {
   },
 
   async pauseMining(miner: MinerDeviceRecord): Promise<ActionResult> {
+    simulatorReboots.delete(miner.id);
+    liveReboots.delete(miner.id);
     if (miner.connectionMode === 'simulator') {
       return { ok: true, message: 'Simulator: Mining gestoppt.' };
     }
@@ -543,35 +681,66 @@ export const BraiinsAdapter = {
     }
   },
 
-  async rebootMiner(miner: MinerDeviceRecord): Promise<ActionResult> {
+  async rebootMiner(
+    miner: MinerDeviceRecord,
+    options?: { resumeToState?: MinerOperatingState }
+  ): Promise<ActionResult> {
+    const resumeToState: MinerOperatingState =
+      options?.resumeToState ?? (miner.state === 'paused' || miner.state === 'stopped' ? 'paused' : 'hashing');
+
     if (miner.connectionMode === 'simulator') {
-      return { ok: true, message: 'Simulator: BOSminer Neustart ausgeführt.' };
+      simulatorReboots.set(miner.id, {
+        startedAtMs: Date.now(),
+        resumeToState,
+      });
+      return {
+        ok: true,
+        message: 'Simulator: Miner startet neu und nimmt den Betrieb in wenigen Sekunden automatisch wieder auf.',
+      };
     }
+
+    clearCachedTokensForMiner(miner);
     try {
       if (miner.braiinsVersion === 'v22') {
-        await sendCgminerCommand(miner.ipAddress, miner.apiPort || 4028, 'restart');
-        return { ok: true, message: 'BOS v22 Neustart gesendet.' };
-      }
-      if (miner.braiinsVersion === 'v23') {
-        const port = miner.apiPort || 50051;
-        const proto = getBosProto();
-        const client = new proto.ActionsService(`${miner.ipAddress}:${port}`, grpc.credentials.createInsecure());
         try {
-          const md = await getGrpcSessionMetadata(miner, port);
-          await grpcUnary(client, 'Restart', {}, md);
-          return { ok: true, message: 'BOS v23 Neustart gesendet.' };
-        } finally {
-          client.close();
+          await tryGrpcReboot(miner, 50051);
+          liveReboots.set(miner.id, { startedAtMs: Date.now(), expiresAtMs: Date.now() + 90_000, sawOffline: false });
+          return { ok: true, message: 'BOS v22+ System-Neustart (gRPC ActionsService/Reboot) gesendet.' };
+        } catch {
+          try {
+            await tryLuciReboot(miner);
+            liveReboots.set(miner.id, { startedAtMs: Date.now(), expiresAtMs: Date.now() + 90_000, sawOffline: false });
+            return { ok: true, message: 'BOS v22 System-Neustart (LuCI RPC) gesendet.' };
+          } catch {
+            await sendCgminerCommand(miner.ipAddress, miner.apiPort || 4028, 'restart');
+            liveReboots.set(miner.id, { startedAtMs: Date.now(), expiresAtMs: Date.now() + 45_000, sawOffline: false });
+            return { ok: true, message: 'BOS v22 BOSminer-Neustart (CGMiner TCP 4028 restart) gesendet.' };
+          }
         }
       }
-      const token = await getRestToken(miner);
-      const res = await fetch(`http://${miner.ipAddress}:${miner.apiPort || 80}/api/v1/actions/restart`, {
-        method: 'PUT',
-        headers: token ? { Authorization: token } : {},
-        signal: AbortSignal.timeout(3500),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return { ok: true, message: 'BOS v25 Neustart gesendet.' };
+
+      if (miner.braiinsVersion === 'v23') {
+        await tryGrpcReboot(miner, miner.apiPort || 50051);
+        liveReboots.set(miner.id, { startedAtMs: Date.now(), expiresAtMs: Date.now() + 90_000, sawOffline: false });
+        return { ok: true, message: 'BOS v23 System-Neustart (gRPC ActionsService/Reboot) gesendet.' };
+      }
+
+      // BOS v25: PUT /api/v1/actions/reboot with gRPC port 50051 fallback
+      try {
+        const token = await getRestToken(miner);
+        const res = await fetch(`http://${miner.ipAddress}:${miner.apiPort || 80}/api/v1/actions/reboot`, {
+          method: 'PUT',
+          headers: token ? { Authorization: token } : {},
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        liveReboots.set(miner.id, { startedAtMs: Date.now(), expiresAtMs: Date.now() + 90_000, sawOffline: false });
+        return { ok: true, message: 'BOS v25 System-Neustart (REST /api/v1/actions/reboot) gesendet.' };
+      } catch {
+        await tryGrpcReboot(miner, 50051);
+        liveReboots.set(miner.id, { startedAtMs: Date.now(), expiresAtMs: Date.now() + 90_000, sawOffline: false });
+        return { ok: true, message: 'BOS v25 System-Neustart (gRPC ActionsService/Reboot) gesendet.' };
+      }
     } catch (err) {
       return { ok: false, message: `Neustart fehlgeschlagen: ${(err as Error).message}` };
     }

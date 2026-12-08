@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   Cpu,
+  Download,
   ExternalLink,
   Eye,
   LogOut,
@@ -49,7 +50,7 @@ interface AdminDashboardProps {
 
 const STATE_LABELS: Record<string, { label: string; colorClass: string }> = {
   hashing: { label: 'Aktiv', colorClass: 'text-emerald-700 dark:text-emerald-400' },
-  tuning: { label: 'Tuning', colorClass: 'text-amber-700 dark:text-sky-400' },
+  tuning: { label: 'Neustart / Tuning', colorClass: 'text-amber-700 dark:text-sky-400' },
   paused: { label: 'Pausiert', colorClass: 'text-slate-600 dark:text-slate-400' },
   stopped: { label: 'Gestoppt', colorClass: 'text-slate-600 dark:text-slate-400' },
   offline: { label: 'Offline', colorClass: 'text-red-700 dark:text-red-400' },
@@ -133,9 +134,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onL
   const [assignMinerIds, setAssignMinerIds] = useState<number[]>([]);
   const [assignDuration, setAssignDuration] = useState(60);
 
-  // Log Filters
+  // User & Log Filters
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'user' | 'admin'>('all');
+  const [userSearchFilter, setUserSearchFilter] = useState('');
   const [logUserIdFilter, setLogUserIdFilter] = useState<number | 'all'>('all');
   const [logActionFilter, setLogActionFilter] = useState<string>('all');
+  const [downloadingLog, setDownloadingLog] = useState(false);
 
   async function loadAllData() {
     try {
@@ -415,6 +419,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onL
   const totalPower = useMemo(() => Math.round(miners.reduce((acc, m) => acc + m.currentPowerW, 0)), [miners]);
   const hashingCount = useMemo(() => miners.filter((m) => m.state === 'hashing').length, [miners]);
   const freeMiners = useMemo(() => miners.filter((m) => !m.activeAssignment), [miners]);
+
+  const assignableUsers = useMemo(() => users.filter((u) => u.role === 'user'), [users]);
+  const filteredUsers = useMemo(() => {
+    const q = userSearchFilter.trim().toLowerCase();
+    return users.filter((u) => {
+      if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
+      if (!q) return true;
+      return (
+        u.username.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q) ||
+        u.role.toLowerCase().includes(q)
+      );
+    });
+  }, [users, userRoleFilter, userSearchFilter]);
+
+  async function handleDownloadLogs() {
+    setDownloadingLog(true);
+    setFeedback(null);
+    try {
+      const selectedUser =
+        logUserIdFilter === 'all' ? null : users.find((u) => u.id === logUserIdFilter) ?? null;
+      const actionLabel =
+        logActionFilter === 'all' ? 'Alle Aktionen' : ACTION_LABELS[logActionFilter] || logActionFilter;
+      const { blob, filename } = await api.downloadAuditLogs({
+        userId: logUserIdFilter === 'all' ? null : logUserIdFilter,
+        action: logActionFilter === 'all' ? null : logActionFilter,
+        actionLabel,
+        username: selectedUser?.username ?? null,
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setFeedback({ type: 'ok', text: `Log-Datei '${filename}' heruntergeladen.` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: (err as Error).message });
+    } finally {
+      setDownloadingLog(false);
+    }
+  }
 
   const filteredSamples = useMemo(() => {
     if (chartMinerId === 'all') return samples;
@@ -1398,7 +1446,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onL
                         className={selectCls}
                       >
                         <option value="">— Benutzer wählen —</option>
-                        {users.map((u) => (
+                        {assignableUsers.map((u) => (
                           <option key={u.id} value={u.id}>
                             {u.displayName} ({u.username})
                           </option>
@@ -1496,26 +1544,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onL
 
               {/* User Management: Saved Pool & Payout Settings Inspection */}
               <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      Benutzerverwaltung &amp; gespeicherte Einstellungen ({users.length})
+                      Benutzerverwaltung &amp; gespeicherte Einstellungen ({filteredUsers.length} / {users.length})
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Übersicht aller Benutzerkonten inklusive der vom Benutzer oder per Admin-Default hinterlegten Pool- und Auszahlungsdaten
+                      Übersicht aller Systemkonten (inklusive Admin) sowie der hinterlegten Pool- und Auszahlungsdaten
                     </p>
                   </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id="user-search-filter"
+                      type="search"
+                      aria-label="Benutzer suchen"
+                      value={userSearchFilter}
+                      onChange={(e) => setUserSearchFilter(e.target.value)}
+                      placeholder="Konto suchen…"
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-amber-500 dark:focus:border-sky-400 focus:outline-none"
+                    />
+                    <select
+                      id="user-role-filter"
+                      aria-label="Konten nach Rolle filtern"
+                      value={userRoleFilter}
+                      onChange={(e) => setUserRoleFilter(e.target.value as 'all' | 'user' | 'admin')}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:border-amber-500 dark:focus:border-sky-400 focus:outline-none"
+                    >
+                      <option value="all">Alle Konten ({users.length})</option>
+                      <option value="user">Nur Benutzer</option>
+                      <option value="admin">Nur Admin</option>
+                    </select>
+                  </div>
                 </div>
-                {users.length === 0 ? (
+                {filteredUsers.length === 0 ? (
                   <div className="p-6 text-sm text-slate-500 dark:text-slate-400">
-                    Noch keine Benutzer erstellt.
+                    Keine passenden Systemkonten für diesen Filter gefunden.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
                         <tr>
-                          <th className="px-4 py-3">Benutzer</th>
+                          <th className="px-4 py-3">Benutzer / Rolle</th>
                           <th className="px-4 py-3">Pool-URL</th>
                           <th className="px-4 py-3">Worker / Passwort</th>
                           <th className="px-4 py-3">Auszahlungsadresse</th>
@@ -1523,45 +1593,82 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onL
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                        {users.map((u) => (
-                          <tr key={u.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                            <td className="px-4 py-3">
-                              <div className="font-medium text-slate-900 dark:text-slate-100">{u.displayName}</div>
-                              <div className="text-xs font-mono text-slate-500 dark:text-slate-400">@{u.username}</div>
-                            </td>
-                            <td className="px-4 py-3 max-w-[260px]">
-                              <div className="truncate font-mono text-xs text-slate-700 dark:text-slate-300">
-                                {u.savedPoolUrl || <span className="text-slate-400">— nicht gesetzt —</span>}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="font-mono text-xs text-slate-700 dark:text-slate-300">
-                                {u.savedPoolWorker || '—'}
-                              </div>
-                              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                Passwort: {u.savedPoolPassword || 'x'}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 max-w-[260px]">
-                              <div className="truncate font-mono text-xs text-amber-700 dark:text-sky-300">
-                                {u.savedPayoutAddress || (
-                                  <span className="text-slate-400 font-sans">Noch keine hinterlegt</span>
+                        {filteredUsers.map((u) => {
+                          const isAdminAccount = u.role === 'admin';
+                          const displayPoolUrl = isAdminAccount
+                            ? settings?.defaultPoolUrl || u.savedPoolUrl
+                            : u.savedPoolUrl;
+                          const displayWorker = isAdminAccount
+                            ? settings?.defaultPoolWorker || u.savedPoolWorker
+                            : u.savedPoolWorker;
+                          const displayPoolPass = isAdminAccount
+                            ? settings?.defaultPoolPassword || u.savedPoolPassword
+                            : u.savedPoolPassword;
+                          const displayPayout = isAdminAccount
+                            ? settings?.defaultPayoutAddress || u.savedPayoutAddress
+                            : u.savedPayoutAddress;
+
+                          return (
+                            <tr key={u.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-medium text-slate-900 dark:text-slate-100">
+                                    {u.displayName}
+                                  </span>
+                                  {isAdminAccount ? (
+                                    <span className="rounded bg-amber-100 dark:bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:text-sky-300">
+                                      Admin
+                                    </span>
+                                  ) : (
+                                    <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                                      User
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                                  @{u.username}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 max-w-[260px]">
+                                <div className="truncate font-mono text-xs text-slate-700 dark:text-slate-300">
+                                  {displayPoolUrl || <span className="text-slate-400">— nicht gesetzt —</span>}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-mono text-xs text-slate-700 dark:text-slate-300">
+                                  {displayWorker || '—'}
+                                </div>
+                                <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                  Passwort: {displayPoolPass || 'x'}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 max-w-[260px]">
+                                <div className="truncate font-mono text-xs text-amber-700 dark:text-sky-300">
+                                  {displayPayout || (
+                                    <span className="text-slate-400 font-sans">Noch keine hinterlegt</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                {isAdminAccount ? (
+                                  <span className="text-xs font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                                    System-Admin
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteUser(u)}
+                                    aria-label={`Benutzer '${u.username}' löschen`}
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-red-200 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/50 hover:text-red-700 dark:hover:text-red-400 transition-colors"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Löschen</span>
+                                  </button>
                                 )}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteUser(u)}
-                                aria-label={`Benutzer '${u.username}' löschen`}
-                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-red-200 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/50 hover:text-red-700 dark:hover:text-red-400 transition-colors"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Löschen</span>
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1679,6 +1786,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onL
 
                 <div className="flex flex-wrap items-center gap-2.5">
                   <select
+                    id="log-user-filter"
                     aria-label="Logs nach Benutzer filtern"
                     value={logUserIdFilter}
                     onChange={(e) =>
@@ -1689,12 +1797,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onL
                     <option value="all">Alle Benutzer</option>
                     {users.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.displayName} ({u.username})
+                        {u.displayName} ({u.username}){u.role === 'admin' ? ' · Admin' : ''}
                       </option>
                     ))}
                   </select>
 
                   <select
+                    id="log-action-filter"
                     aria-label="Logs nach Aktion filtern"
                     value={logActionFilter}
                     onChange={(e) => setLogActionFilter(e.target.value)}
@@ -1707,6 +1816,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onL
                       </option>
                     ))}
                   </select>
+
+                  <button
+                    type="button"
+                    disabled={downloadingLog}
+                    onClick={() => void handleDownloadLogs()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 dark:bg-sky-400 dark:hover:bg-sky-300 dark:text-slate-950 px-3 py-1.5 text-xs font-semibold disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{downloadingLog ? 'Exportiere…' : 'Log herunterladen'}</span>
+                  </button>
                 </div>
               </div>
 

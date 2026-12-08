@@ -195,6 +195,40 @@ export function filterSamplesForAssignment(
   return samples.filter((s) => s.assignmentId === assignmentId);
 }
 
+export const SIMULATOR_REBOOT_DURATION_MS = 8000;
+export const SIMULATOR_REBOOT_DOWNTIME_MS = 4000;
+
+export function computeSimulatedRebootPhase(params: {
+  elapsedMs: number;
+  resumeToState: MinerOperatingState;
+}): {
+  completed: boolean;
+  state: MinerOperatingState;
+  tuningScale: number;
+} {
+  if (params.elapsedMs >= SIMULATOR_REBOOT_DURATION_MS) {
+    return {
+      completed: true,
+      state: params.resumeToState,
+      tuningScale: params.resumeToState === 'hashing' ? 1 : 0,
+    };
+  }
+  if (params.elapsedMs < SIMULATOR_REBOOT_DOWNTIME_MS) {
+    return {
+      completed: false,
+      state: 'tuning',
+      tuningScale: 0,
+    };
+  }
+  const rampSpan = Math.max(1, SIMULATOR_REBOOT_DURATION_MS - SIMULATOR_REBOOT_DOWNTIME_MS);
+  const progress = Math.max(0, Math.min(1, (params.elapsedMs - SIMULATOR_REBOOT_DOWNTIME_MS) / rampSpan));
+  return {
+    completed: false,
+    state: 'tuning',
+    tuningScale: 0.45 + progress * 0.4,
+  };
+}
+
 export function computeSimulatedTelemetry(params: {
   state: MinerOperatingState;
   nominalHashrateThs: number;
@@ -203,6 +237,7 @@ export function computeSimulatedTelemetry(params: {
   prevTempChipC: number;
   prevTempBoardC: number;
   tickIndex: number;
+  tuningScale?: number;
 }): {
   hashrateThs: number;
   powerW: number;
@@ -224,8 +259,22 @@ export function computeSimulatedTelemetry(params: {
     };
   }
 
+  if (params.state === 'tuning' && params.tuningScale !== undefined && params.tuningScale <= 0) {
+    const cooledChip = Math.max(32, params.prevTempChipC - 2.0);
+    const cooledBoard = Math.max(28, params.prevTempBoardC - 1.5);
+    return {
+      hashrateThs: 0,
+      powerW: 45,
+      tempChipC: Math.round(cooledChip * 10) / 10,
+      tempBoardC: Math.round(cooledBoard * 10) / 10,
+      fanSpeedPct: 75,
+      sharesDelta: 0,
+    };
+  }
+
   const ratio = Math.max(0.35, Math.min(1.1, params.powerTargetW / Math.max(500, params.maxPowerW)));
-  const tuningFactor = params.state === 'tuning' ? 0.72 : 1.0;
+  const tuningFactor =
+    params.state === 'tuning' ? (params.tuningScale !== undefined ? params.tuningScale : 0.72) : 1.0;
   // Deterministic micro-jitter without Math.random so tests & telemetry curves stay realistic
   const wave = Math.sin(params.tickIndex * 0.7) * 0.015 + Math.cos(params.tickIndex * 0.3) * 0.008;
   const hashrate = Math.max(
